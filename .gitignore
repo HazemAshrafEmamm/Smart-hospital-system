@@ -1,0 +1,33 @@
+# OS
+.DS_Store
+Thumbs.db
+
+# Node / Frontend
+node_modules/
+dist/
+dist-ssr/
+*.local
+
+# .NET / Backend
+bin/
+obj/
+*.user
+*.suo
+.vs/
+*.log
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Environment & Secrets
+.env
+.env.*
+*.pfx
+*.key
+
+# IDE
+.vscode/
+.idea/
