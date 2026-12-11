@@ -41,18 +41,6 @@ public class MqttVitalsBackgroundService : BackgroundService
 
         [JsonPropertyName("glucose")]
         public float? Glucose { get; set; }
-
-        [JsonPropertyName("ecgPattern")]
-        public string? EcgPattern { get; set; }
-    }
-
-    public class MqttEcgMessage
-    {
-        [JsonPropertyName("patientId")]
-        public int PatientId { get; set; } = 1;
-
-        [JsonPropertyName("samples")]
-        public List<int> Samples { get; set; } = new();
     }
 
     public MqttVitalsBackgroundService(
@@ -92,10 +80,6 @@ public class MqttVitalsBackgroundService : BackgroundService
                 {
                     await HandleVitalsMessageAsync(json);
                 }
-                else if (topic.EndsWith("/ecg", StringComparison.OrdinalIgnoreCase))
-                {
-                    await HandleEcgMessageAsync(json);
-                }
             }
             catch (Exception ex)
             {
@@ -114,8 +98,7 @@ public class MqttVitalsBackgroundService : BackgroundService
                     _logger.LogInformation("Successfully connected to MQTT Broker. Subscribing to hospital topics...");
 
                     await client.SubscribeAsync("hospital/+/vitals", cancellationToken: stoppingToken);
-                    await client.SubscribeAsync("hospital/+/ecg", cancellationToken: stoppingToken);
-                    _logger.LogInformation("Subscribed to 'hospital/+/vitals' and 'hospital/+/ecg'");
+                    _logger.LogInformation("Subscribed to 'hospital/+/vitals'");
                 }
 
                 // Check connection health every 5 seconds
@@ -183,8 +166,6 @@ public class MqttVitalsBackgroundService : BackgroundService
             criticalReason = "Severe Hyperglycemia";
         }
 
-        string ecgPattern = vitals.EcgPattern ?? criticalReason;
-
         // 2. Broadcast immediately via SignalR (every 1 second)
         var signalRPayload = new
         {
@@ -195,7 +176,6 @@ public class MqttVitalsBackgroundService : BackgroundService
             oxygenLevel = vitals.SpO2, // backwards compatibility
             temperature = vitals.Temperature,
             glucose = vitals.Glucose,
-            ecgPattern = ecgPattern,
             isCritical = isCritical,
             timestamp = DateTime.UtcNow
         };
@@ -236,19 +216,5 @@ public class MqttVitalsBackgroundService : BackgroundService
                 _logger.LogError(ex, "Failed to persist VitalLog for Patient {PatientId}", vitals.PatientId);
             }
         }
-    }
-
-    private async Task HandleEcgMessageAsync(string json)
-    {
-        var ecg = JsonSerializer.Deserialize<MqttEcgMessage>(json);
-        if (ecg == null || ecg.Samples.Count == 0) return;
-
-        // High-speed real-time forwarding to SignalR without saving in DB
-        await _hubContext.Clients.All.SendAsync("ReceiveEcg", new
-        {
-            patientId = ecg.PatientId,
-            samples = ecg.Samples,
-            timestamp = DateTime.UtcNow
-        });
     }
 }

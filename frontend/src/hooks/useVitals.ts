@@ -9,22 +9,14 @@ export interface VitalSignPayload {
   oxygenLevel: number; // for backwards compatibility
   temperature: number;
   glucose?: number | null;
-  ecgPattern: string;
   isCritical: boolean;
   timestamp: string;
   isOffline?: boolean;
   lastReceivedAt?: number;
 }
 
-export interface EcgPayload {
-  patientId: number;
-  samples: number[];
-  timestamp: string;
-}
-
 export const useVitals = () => {
   const [vitalsData, setVitalsData] = useState<Record<string, VitalSignPayload>>({});
-  const [latestEcg, setLatestEcg] = useState<Record<number, EcgPayload>>({});
   const [connectionState, setConnectionState] = useState<string>('Disconnected');
   const vitalsRef = useRef<Record<string, VitalSignPayload>>({});
 
@@ -47,8 +39,7 @@ export const useVitals = () => {
             // Mark sensor as offline!
             updated[key] = {
               ...item,
-              isOffline: true,
-              ecgPattern: 'SENSOR OFFLINE / LEADS OFF'
+              isOffline: true
             };
             hasChanges = true;
           }
@@ -88,7 +79,6 @@ export const useVitals = () => {
         oxygenLevel: raw.spO2 ?? raw.oxygenLevel ?? 0,
         temperature: raw.temperature ?? 37.0,
         glucose: raw.glucose ?? null,
-        ecgPattern: raw.ecgPattern ?? 'Normal',
         isCritical: !!raw.isCritical,
         timestamp: raw.timestamp || new Date().toISOString(),
         isOffline: false,
@@ -101,7 +91,7 @@ export const useVitals = () => {
         if (payload.isCritical && (!prevData || !prevData.isCritical)) {
           if ('Notification' in window && Notification.permission === 'granted') {
             new Notification('CRITICAL VITALS ALERT', {
-              body: `Patient ${payload.patientId} (Room ${payload.roomId}): ${payload.ecgPattern}! HR: ${payload.heartRate} | SpO2: ${payload.spO2}%`,
+              body: `Patient ${payload.patientId} (Room ${payload.roomId}): HR: ${payload.heartRate} | SpO2: ${payload.spO2}%`,
               icon: '/vite.svg'
             });
           }
@@ -113,20 +103,6 @@ export const useVitals = () => {
           [String(payload.patientId)]: payload
         };
       });
-    });
-
-    // 2. Listen for high-speed ECG waves (batches every 200ms)
-    connection.on('ReceiveEcg', (raw: any) => {
-      const ecgPayload: EcgPayload = {
-        patientId: raw.patientId ?? 1,
-        samples: Array.isArray(raw.samples) ? raw.samples : [],
-        timestamp: raw.timestamp || new Date().toISOString()
-      };
-
-      setLatestEcg(prev => ({
-        ...prev,
-        [ecgPayload.patientId]: ecgPayload
-      }));
     });
 
     const startConnection = async () => {
@@ -151,5 +127,5 @@ export const useVitals = () => {
     };
   }, []);
 
-  return { vitalsData, latestEcg, connectionState };
+  return { vitalsData, connectionState };
 };

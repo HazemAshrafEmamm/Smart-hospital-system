@@ -10,12 +10,8 @@
      - جهاز السكر (Accu-Chek Instant): Bluetooth Low Energy (BLE UUID: 1808)
      - حساس النبض والأكسجين (MAX30102): I2C (SDA -> GPIO 21, SCL -> GPIO 22)
      - حساس الحرارة الطبية (DS18B20): OneWire (Data -> GPIO 4 مع مقاومة 4.7k)
-     - حساس رسم القلب (AD8232): Analog Output -> GPIO 34
-                                LO+ -> GPIO 18
-                                LO- -> GPIO 19
 
   2. ميثاق البيانات (MQTT Topics & Contracts):
-     - hospital/{patientId}/ecg    (مصفوفة 20 عينة كل 200ms - QoS 0)
      - hospital/{patientId}/vitals (النبض، الأكسجين، الحرارة، السكر كل 1s - QoS 1)
  ==============================================================================
 */
@@ -43,12 +39,11 @@ const int   PATIENT_ID       = 1;                    // رقم المريض في
 const char* DEVICE_ID        = "ESP32_BED_01";       // معرّف الوحدة
 const char* WIFI_SSID        = "Ashraf";             // شبكة الواي فاي الخاصة بك
 const char* WIFI_PASS        = "24713521EaFc@#";     // كلمة سر الواي فاي الخاصة بك
-const char* MQTT_BROKER_IP   = "192.168.1.60";       // عنوان IP المحلي لجهازك (Mac) المتصل بنفس الشبكة
+const char* MQTT_BROKER_IP   = "192.168.1.2";       // عنوان IP المحلي لجهازك (Mac) المتصل بنفس الشبكة
 const int   MQTT_PORT        = 1883;                 // منفذ وسيط Mosquitto الافتراضي
 
-// عناوين الـ Topics
+// عنوان الـ Topic
 char topicVitals[64];
-char topicEcg[64];
 
 WiFiClient espClient;
 PubSubClient mqttClient(espClient);
@@ -123,7 +118,7 @@ class MyAdvertisedDeviceCallbacks: public BLEAdvertisedDeviceCallbacks {
 };
 
 // ============================================================================
-// 2. تعريفات حساسات النبض، الأكسجين، الحرارة، ورسم القلب
+// 2. تعريفات حساسات النبض، الأكسجين، والحرارة
 // ============================================================================
 // DS18B20 Temperature (GPIO 4)
 const int ONE_WIRE_BUS = 4;
@@ -147,19 +142,6 @@ int8_t validSPO2 = 0;
 int32_t heartRateSpo2 = 0;
 int8_t validHeartRate = 0;
 int spo2SampleCount = 0;
-
-// AD8232 ECG
-const int ECG_OUTPUT = 34; // GPIO 34 (ADC1)
-const int LO_PLUS    = 18; // GPIO 18 Leads Off +
-const int LO_MINUS   = 19; // GPIO 19 Leads Off -
-float ecgFiltered = 0.0;
-int prevRawEcg = 2048;
-
-// مصفوفة عينات رسم القلب (20 عينة كل 200 مللي ثانية)
-const int ECG_BATCH_SIZE = 20;
-int ecgSamples[ECG_BATCH_SIZE];
-int ecgSampleIndex = 0;
-unsigned long lastEcgSampleTime = 0;
 
 // توقيتات الحساسات بدون delay()
 unsigned long lastVitalsPublishTime = 0;
@@ -227,11 +209,7 @@ void switchToContinuousSensors() {
   // الاتصال بالواي فاي والـ MQTT
   initWiFi();
   mqttClient.setServer(MQTT_BROKER_IP, MQTT_PORT);
-  mqttClient.setBufferSize(512); // توسيع الحجم لاستيعاب حزمة JSON الـ ECG (20 عينة)
-
-  // تهيئة أطراف الحساسات
-  pinMode(LO_PLUS, INPUT);
-  pinMode(LO_MINUS, INPUT);
+  mqttClient.setBufferSize(256);
 
   // تهيئة حساس الحرارة
   tempSensors.begin();
@@ -258,9 +236,8 @@ void setup() {
   Serial.begin(115200);
   delay(400);
 
-  // تشكيل مسارات الـ Topics حسب رقم المريض
+  // تشكيل مسار الـ Topic حسب رقم المريض
   snprintf(topicVitals, sizeof(topicVitals), "hospital/%d/vitals", PATIENT_ID);
-  snprintf(topicEcg, sizeof(topicEcg), "hospital/%d/ecg", PATIENT_ID);
 
   Serial.println("\n==================================================");
   Serial.printf("  🏥 SMART HOSPITAL NODE INITIALIZING (PATIENT #%d)\n", PATIENT_ID);
@@ -358,52 +335,7 @@ void loop() {
   }
 
   // --------------------------------------------------------------------------
-  // 1. أخذ عينة رسم القلب (AD8232 ECG) كل 10 مللي ثانية وتجميع 20 عينة
-  // --------------------------------------------------------------------------
-  if (currentMillis - lastEcgSampleTime >= 10) {
-    lastEcgSampleTime = currentMillis;
-
-    int sampleValue = 2048; // خط الأساس (Baseline)
-    if (digitalRead(LO_PLUS) == 1 || digitalRead(LO_MINUS) == 1) {
-      // الأقطاب غير ملتصقة بالجلد (Leads Off)
-      sampleValue = 2048;
-    } else {
-      int rawEcg = analogRead(ECG_OUTPUT);
-      // High-Pass Filter رقمي لمنع زحف خط الأساس (DC Drift)
-      ecgFiltered = rawEcg - prevRawEcg + 0.95 * ecgFiltered;
-      prevRawEcg = rawEcg;
-      sampleValue = (int)(2048 + ecgFiltered);
-    }
-
-    ecgSamples[ecgSampleIndex++] = sampleValue;
-
-    // عند اكتمال 20 عينة (كل 200 مللي ثانية)، نرسل مصفوفة الـ ECG عبر MQTT
-    if (ecgSampleIndex >= ECG_BATCH_SIZE) {
-      ecgSampleIndex = 0;
-
-      // تكوين حزمة JSON باستخدام ArduinoJson
-#if ARDUINOJSON_VERSION_MAJOR >= 7
-      JsonDocument doc;
-#else
-      StaticJsonDocument<512> doc;
-#endif
-      doc["patientId"] = PATIENT_ID;
-      JsonArray samplesArr = doc["samples"].to<JsonArray>();
-      for (int i = 0; i < ECG_BATCH_SIZE; i++) {
-        samplesArr.add(ecgSamples[i]);
-      }
-
-      char ecgBuffer[512];
-      size_t len = serializeJson(doc, ecgBuffer, sizeof(ecgBuffer));
-
-      if (mqttClient.connected()) {
-        mqttClient.publish(topicEcg, (const uint8_t*)ecgBuffer, len, false);
-      }
-    }
-  }
-
-  // --------------------------------------------------------------------------
-  // 2. قراءة النبض ونسبة الأكسجين من الـ FIFO الداخلي للحساس (MAX30102)
+  // 1. قراءة النبض ونسبة الأكسجين من الـ FIFO الداخلي للحساس (MAX30102)
   // --------------------------------------------------------------------------
   particleSensor.check();
   while (particleSensor.available()) {
@@ -439,7 +371,7 @@ void loop() {
   }
 
   // --------------------------------------------------------------------------
-  // 3. قراءة الحرارة (DS18B20) بدون تأخير
+  // 2. قراءة الحرارة (DS18B20) بدون تأخير
   // --------------------------------------------------------------------------
   if (!tempRequested && (currentMillis - lastTempReqTime >= 3000)) {
     tempSensors.requestTemperatures();
@@ -455,7 +387,7 @@ void loop() {
   }
 
   // --------------------------------------------------------------------------
-  // 4. إرسال البيانات الحيوية (Vitals JSON) كل 1 ثانية عبر MQTT (QoS 1)
+  // 3. إرسال البيانات الحيوية (Vitals JSON) كل 1 ثانية عبر MQTT (QoS 1)
   // --------------------------------------------------------------------------
   if (currentMillis - lastVitalsPublishTime >= 1000) {
     lastVitalsPublishTime = currentMillis;

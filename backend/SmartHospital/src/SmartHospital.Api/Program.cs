@@ -79,6 +79,8 @@ builder.Services.AddSingleton<JwtHelper>();
 builder.Services.AddScoped<IAuthService, AuthService>();
 builder.Services.AddScoped<IMedicalService, MedicalService>();
 builder.Services.AddHostedService<SmartHospital.Api.Services.Background.MqttVitalsBackgroundService>();
+builder.Services.AddSingleton<SmartHospital.Api.Services.Background.MqttSmartRoomService>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<SmartHospital.Api.Services.Background.MqttSmartRoomService>());
 
 // ===== Controllers & SignalR =====
 builder.Services.AddControllers();
@@ -101,6 +103,7 @@ app.MapControllers();
 // app.MapHub<AmbulanceHub>("/hubs/ambulance");
 app.MapHub<VitalsHub>("/hubs/vitals").RequireCors("SignalR");
 app.MapHub<SecurityHub>("/hubs/security").RequireCors("SignalR");
+app.MapHub<SmartRoomHub>("/hubs/smart-room").RequireCors("SignalR");
 // app.MapHub<AlertHub>("/hubs/alerts");
 // app.MapHub<ParkingHub>("/hubs/parking");
 // app.MapHub<NurseCallHub>("/hubs/nurse-call");
